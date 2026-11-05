@@ -26,6 +26,7 @@ being fetched a second time.
 import asyncio
 import atexit
 import base64
+import os
 import secrets
 import time
 import weakref
@@ -514,6 +515,64 @@ def origin_of(url: str) -> str:
     return f'{parts.scheme}://{parts.netloc}/' if parts.scheme and parts.netloc else url
 
 
+def camoufox_proxy() -> dict[str, Any] | None:
+    """The proxy every request the browser makes goes through, from ``CALIBRE_CAMOUFOX_PROXY``.
+
+    Local addition, not part of upstream calibre: with the variable unset this
+    returns None and camoufox connects directly, as it always does. A value of
+    the form ``socks5://host:port`` (a user and password may be given too)
+    routes the browser through a proxy, which is how camoufox is aimed at an
+    SSH tunnel so that requests come from the tunnelled address.
+    """
+    raw = os.environ.get('CALIBRE_CAMOUFOX_PROXY', '').strip()
+    if not raw:
+        return None
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(raw if '://' in raw else 'http://' + raw)
+    if not parts.hostname or not parts.port:
+        raise ValueError(f'CALIBRE_CAMOUFOX_PROXY must be of the form [type://][user:pass@]host:port, not {raw!r}')
+    ans: dict[str, Any] = {
+        'type': {'socks': 'socks', 'socks5': 'socks', 'socks5h': 'socks', 'socks4': 'socks4', 'http': 'http', 'https': 'https'}.get(
+            parts.scheme, 'http'
+        ),
+        'host': parts.hostname,
+        'port': parts.port,
+    }
+    if parts.username:
+        ans['username'] = parts.username
+    if parts.password:
+        ans['password'] = parts.password
+    debug(f'Routing camoufox through the proxy {ans["type"]}://{ans["host"]}:{ans["port"]}')
+    return ans
+
+
+def firefox_prefs(proxy: dict[str, Any] | None) -> dict[str, Any]:
+    """BROWSER_PREFS, plus the proxy as a browser wide setting when one is configured.
+
+    The proxy handed to the browser covers the browser context a recipe
+    downloads in, but Firefox's own background requests, safe browsing and
+    certificate checks among them, are made outside any context and would
+    otherwise leave this machine directly. Setting the same proxy in the user
+    prefs covers those as well, and makes the browser resolve names through the
+    proxy rather than locally.
+    """
+    ans = dict(BROWSER_PREFS)
+    if proxy is not None:
+        ans['network.proxy.type'] = 1
+        if proxy['type'] in ('socks', 'socks4'):
+            ans['network.proxy.socks'] = proxy['host']
+            ans['network.proxy.socks_port'] = proxy['port']
+            ans['network.proxy.socks_version'] = 4 if proxy['type'] == 'socks4' else 5
+            ans['network.proxy.socks_remote_dns'] = True
+        else:
+            for kind in ('http', 'ssl'):
+                ans[f'network.proxy.{kind}'] = proxy['host']
+                ans[f'network.proxy.{kind}_port'] = proxy['port']
+        ans['network.proxy.share_proxy_settings'] = True
+    return ans
+
+
 async def setup_browser(input_data: Mapping[str, Any]) -> None:
     """Launch and warm up the browser. Called once, on the first request."""
     global state
@@ -526,15 +585,17 @@ async def setup_browser(input_data: Mapping[str, Any]) -> None:
     install = None
     if (install_data := input_data.get('install')) is not None:
         install = Install(*install_data)
+    proxy = camoufox_proxy()
     browser = Browser(
         headless=bool(input_data.get('headless', True)),
         warmup=warmup,
         block_images=bool(input_data.get('block_images', False)),
         ignore_https_errors=not input_data.get('verify_ssl_certificates', False),
-        firefox_user_prefs=BROWSER_PREFS,
+        firefox_user_prefs=firefox_prefs(proxy),
         install=install,
         typing_wpm=float(input_data.get('typing_wpm') or 0),
         humanize=float(input_data.get('max_move_time') or 0) or False,
+        proxy=proxy,
     )
     started = time.monotonic()
     await browser.launch()
