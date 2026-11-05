@@ -207,18 +207,8 @@ class NavBarTemplate(Template):
 
         navbar = DIV(attrs('calibre_navbar', rescale=70, style='text-align:' + align))
         if bottom:
-            if not url.startswith('file://'):
-                navbar.append(HR())
-                text = 'This article was downloaded by '
-                p = PT(
-                    text,
-                    STRONG(__appname__),
-                    A(url, href=url, rel='calibre-downloaded-from'),
-                    style='text-align:left; max-width: 100%; overflow: hidden;',
-                )
-                p[0].tail = ' from '
-                navbar.append(p)
-                navbar.append(BR())
+            # Local change: upstream adds a "This article was downloaded by
+            # calibre from <url>" footer here, which is not wanted.
             navbar.append(BR())
         else:
             next_art = f'feed_{feed + 1}' if art == number_of_articles_in_feed - 1 else f'article_{art + 1}'
@@ -381,18 +371,8 @@ class TouchscreenNavBarTemplate(Template):
         navbar_t = TABLE(attrs('touchscreen_navbar'))
         navbar_tr = TR()
 
-        if bottom and not url.startswith('file://'):
-            navbar.append(HR())
-            text = 'This article was downloaded by '
-            p = PT(
-                text,
-                STRONG(__appname__),
-                A(url, href=url, rel='calibre-downloaded-from'),
-                style='text-align:left; max-width: 100%; overflow: hidden;',
-            )
-            p[0].tail = ' from '
-            navbar.append(p)
-            navbar.append(BR())
+        # Local change: upstream adds a "This article was downloaded by calibre
+        # from <url>" footer here, which is not wanted.
         # | Previous
         if art > 0:
             link = A(
