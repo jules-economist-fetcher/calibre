@@ -1119,10 +1119,13 @@ class BasicNewsRecipe(Recipe):
                     extra_css=self.get_extra_css() or '',
                 )
                 elem = BeautifulSoup(templ.render(doctype='xhtml').decode('utf-8')).find('div')
-                body.insert(0, elem)
-                # This is needed because otherwise inserting elements into
-                # the soup breaks find()
-                soup = BeautifulSoup(soup.decode_contents())
+                # Local change: the navbar template renders nothing when no
+                # navigation bar is wanted, in which case there is no div.
+                if elem is not None:
+                    body.insert(0, elem)
+                    # This is needed because otherwise inserting elements into
+                    # the soup breaks find()
+                    soup = BeautifulSoup(soup.decode_contents())
         if self.remove_javascript:
             for script in list(soup.findAll('script')):
                 script.extract()
@@ -1758,9 +1761,12 @@ class BasicNewsRecipe(Recipe):
                                 center=self.center_navbar,
                             )
                             elem = BeautifulSoup(templ.render(doctype='xhtml').decode('utf-8')).find('div')
-                            body.insert(len(body.contents), elem)
-                            with open(last, 'wb') as fi:
-                                fi.write(str(soup).encode('utf-8'))
+                            # Local change: nothing to insert when the navbar
+                            # template renders no bar.
+                            if elem is not None:
+                                body.insert(len(body.contents), elem)
+                                with open(last, 'wb') as fi:
+                                    fi.write(str(soup).encode('utf-8'))
 
         if len(feeds) == 0:
             raise Exception('All feeds are empty, aborting.')

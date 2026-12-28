@@ -201,36 +201,12 @@ class NavBarTemplate(Template):
         if extra_css:
             head.append(STYLE(extra_css, type='text/css'))
 
-        if prefix and not prefix.endswith('/'):
-            prefix += '/'
-        align = 'center' if center else 'left'
-
-        navbar = DIV(attrs('calibre_navbar', rescale=70, style='text-align:' + align))
-        if bottom:
-            # Local change: upstream adds a "This article was downloaded by
-            # calibre from <url>" footer here, which is not wanted.
-            navbar.append(BR())
-        else:
-            next_art = f'feed_{feed + 1}' if art == number_of_articles_in_feed - 1 else f'article_{art + 1}'
-            up = '../..' if art == number_of_articles_in_feed - 1 else '..'
-            href = f'{prefix}{up}/{next_art}/index.html'
-            navbar.text = '| '
-            navbar.append(A(_('Next'), href=href, rel='articlenextlink'))
-        href = f'{prefix}../index.html#article_{art}'
-        next(navbar.iterchildren(reversed=True)).tail = ' | '
-        navbar.append(A(_('Section menu'), href=href))
-        href = f'{prefix}../../index.html#feed_{feed}'
-        next(navbar.iterchildren(reversed=True)).tail = ' | '
-        navbar.append(A(_('Main menu'), href=href))
-        if art > 0 and not bottom:
-            href = f'{prefix}../article_{art - 1}/index.html'
-            next(navbar.iterchildren(reversed=True)).tail = ' | '
-            navbar.append(A(_('Previous'), href=href, rel='articleprevlink'))
-        next(navbar.iterchildren(reversed=True)).tail = ' | '
-        if not bottom:
-            navbar.append(HR())
-
-        self.root = HTML(head, BODY(navbar))
+        # Local change: upstream puts a navigation bar (Next / Section menu /
+        # Main menu / Previous) at the top of every article and another at its
+        # bottom. The periodical's own section and article menus already
+        # provide navigation, so render no bar: news.py only inserts one when
+        # this template renders it.
+        self.root = HTML(head, BODY())
 
 
 # Touchscreen templates
@@ -367,39 +343,6 @@ class TouchscreenNavBarTemplate(Template):
         if extra_css:
             head.append(STYLE(extra_css, type='text/css'))
 
-        navbar = DIV()
-        navbar_t = TABLE(attrs('touchscreen_navbar'))
-        navbar_tr = TR()
-
-        # Local change: upstream adds a "This article was downloaded by calibre
-        # from <url>" footer here, which is not wanted.
-        # | Previous
-        if art > 0:
-            link = A(
-                attrs('article_link'),
-                _('Previous'),
-                rel='articleprevlink',
-                href=f'{prefix}../article_{art - 1}/index.html',
-            )
-            navbar_tr.append(TD(attrs('article_prev'), link))
-        else:
-            navbar_tr.append(TD(attrs('article_prev'), ''))
-
-        # | Articles | Sections |
-        link = A(attrs('articles_link'), _('Articles'), href=f'{prefix}../index.html#article_{art}')
-        navbar_tr.append(TD(attrs('article_articles_list'), link))
-
-        link = A(attrs('sections_link'), _('Sections'), href=f'{prefix}../../index.html#feed_{feed}')
-        navbar_tr.append(TD(attrs('article_sections_list'), link))
-
-        # | Next
-        next_art = f'feed_{feed + 1}' if art == number_of_articles_in_feed - 1 else f'article_{art + 1}'
-        up = '../..' if art == number_of_articles_in_feed - 1 else '..'
-
-        link = A(attrs('article_link'), _('Next'), rel='articlenextlink', href=f'{prefix}{up}/{next_art}/index.html')
-        navbar_tr.append(TD(attrs('article_next'), link))
-        navbar_t.append(navbar_tr)
-        navbar.append(navbar_t)
-        # print('\n%s\n' % etree.tostring(navbar, pretty_print=True))
-
-        self.root = HTML(head, BODY(navbar))
+        # Local change: as in NavBarTemplate above, the navigation bar is not
+        # wanted; render nothing.
+        self.root = HTML(head, BODY())
