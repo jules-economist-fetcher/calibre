@@ -1,12 +1,16 @@
 #!/usr/bin/env  python
+import html
 import json
+import re
 import time
 from datetime import datetime, timedelta
 from urllib.error import URLError
+from urllib.parse import urljoin
 
 from html5_parser import parse
 from lxml import etree
 
+from calibre.ebooks.BeautifulSoup import BeautifulSoup, NavigableString, Tag
 from calibre.utils.date import local_tz
 from calibre.web.automate.bot_check import retry_bot_checks
 from calibre.web.feeds.news import BasicNewsRecipe
@@ -166,6 +170,170 @@ def load_article_from_json(next_data):
     for node in data.get('body') or ():
         body += process_web_node(node)
     return '<html><body><article>' + body + '</article></body></html>'
+
+
+# Interactive articles are SvelteKit apps: unlike ordinary articles they carry
+# no __NEXT_DATA__ blob and the article only exists in the DOM the browser
+# renders. The pieces the recipe emits for ordinary articles are scattered
+# through that DOM in components, picked out below by class name.
+
+INTERACTIVE_SMALL_CAPS = 'text-transform: uppercase; font-size: 0.85em; letter-spacing: 0.05em;'
+INTERACTIVE_SKIP = {'related', 'related-content', 'ad', 'newsletter'}
+
+
+def _esc(text):
+    return html.escape(text or '', quote=False)
+
+
+def _text(el):
+    if el is None:
+        return ''
+    return re.sub(r'\s+', ' ', el.get_text(' ')).strip()
+
+
+def _abs_url(url, base):
+    return urljoin(base, url) if url else url
+
+
+def _inline_html(el, base):
+    out = []
+    for child in el.children:
+        if isinstance(child, NavigableString):
+            out.append(_esc(str(child)))
+        elif isinstance(child, Tag):
+            name = child.name
+            if name == 'body-text':
+                out.append(_inline_html(child, base))
+            elif name == 'small':
+                inner = _inline_html(child, base)
+                if not child.find(True):
+                    inner = _esc(child.get_text().upper())
+                out.append(f'<span style="{INTERACTIVE_SMALL_CAPS}">{inner}</span>')
+            elif name == 'span' and child.get('data-caps') == 'initial':
+                out.append(f'<span style="font-weight:bold;">{_inline_html(child, base)}</span>')
+            elif name in ('i', 'em'):
+                out.append(f'<i>{_inline_html(child, base)}</i>')
+            elif name in ('b', 'strong'):
+                out.append(f'<b>{_inline_html(child, base)}</b>')
+            elif name in ('sup', 'sub'):
+                out.append(f'<{name}>{_inline_html(child, base)}</{name}>')
+            elif name == 'a':
+                href = _abs_url(child.get('href') or '', base)
+                out.append(f'<a href="{html.escape(href)}">{_inline_html(child, base)}</a>')
+            elif name == 'br':
+                out.append('<br/>')
+            elif name == 'img':
+                src = _abs_url(child.get('src') or '', base)
+                if src:
+                    out.append(f'<img src="{html.escape(src)}"/>')
+            else:
+                out.append(_inline_html(child, base))
+    return ''.join(out)
+
+
+def load_interactive_article(raw_html, url):
+    soup = BeautifulSoup(raw_html)
+    main = soup.find('main', id='content') or soup.find('article') or soup.body or soup
+    out = []
+
+    def emit_header(header):
+        article_header = header.find(class_='article-header') or header
+        section = _text(article_header.find(class_='article-section'))
+        flytitle = _text(article_header.find(class_='flytitle'))
+        fly = ' | '.join(x for x in (section, flytitle) if x)
+        if fly:
+            out.append(f'<div style="color: red; font-size:small; font-weight:bold;">{_esc(fly)}</div>')
+        headline = _text(article_header.find('h1'))
+        if headline:
+            out.append(f'<h1>{_esc(headline)}</h1>')
+        standfirst = _text(article_header.find('h2'))
+        if standfirst:
+            out.append(f'<div style="font-style: italic; color:#202020;">{_esc(standfirst)}</div>')
+        # The "descent" layout keeps its lead picture inside the <header>
+        if header.name == 'header':
+            picture = header.find('picture') or header.find('img')
+            img = None
+            if picture is not None:
+                img = picture if picture.name == 'img' else picture.find('img')
+            if img is not None and img.get('src'):
+                alt = img.get('alt') or ''
+                out.append(f'<div><img src="{html.escape(_abs_url(img["src"], url))}" title="{html.escape(alt)}"/></div>')
+
+    def emit_dateline(el):
+        date = _text(el.find('time'))
+        location = _text(el.find(class_='location'))
+        line = ' | '.join(x for x in (date, location) if x)
+        if line:
+            out.append(f'<p style="color: gray; font-size: small;">{_esc(line)}</p>')
+
+    def emit_paragraph(el):
+        body = el.find('body-text') or el
+        text = _inline_html(body, url).strip()
+        if text:
+            out.append(f'<p>{text}</p>')
+
+    def emit_figure(figure):
+        images = []
+        for img in figure.find_all('img'):
+            src = img.get('src') or img.get('data-src') or ''
+            if not src or src.lower().endswith('.svg') or img.find_parent('button'):
+                continue
+            images.append((src, img.get('alt') or ''))
+        if not images:
+            # A video figure: its poster frame is the best we can do
+            video = figure.find('video')
+            if video is not None and video.get('poster'):
+                images.append((video['poster'], 'Video'))
+        if not images:
+            return
+        for src, alt in images:
+            out.append(f'<div><img src="{html.escape(_abs_url(src, url))}" title="{html.escape(alt.strip())}"/></div>')
+        caption = figure.find('figcaption') or figure.find(class_='caption')
+        if caption is not None:
+            text = _text(caption)
+            if text:
+                out.append(f'<div style="text-align:center; font-size:small;">{_esc(text)}</div>')
+
+    def walk(el):
+        for child in list(el.children):
+            if not isinstance(child, Tag):
+                continue
+            cls = set(child.get('class') or ())
+            if cls & INTERACTIVE_SKIP:
+                continue
+            name = child.name
+            if name == 'header' or 'article-header' in cls:
+                emit_header(child)
+            elif 'dateline' in cls:
+                emit_dateline(child)
+            elif 'article-text' in cls:
+                emit_paragraph(child)
+            elif name == 'h2' and 'crosshed' in cls:
+                text = _text(child)
+                if text:
+                    out.append(f'<h4>{_esc(text)}</h4>')
+            elif 'pull-quote' in cls:
+                text = _text(child)
+                if text:
+                    out.append(f'<blockquote>{_esc(text)}</blockquote>')
+            elif name == 'figure':
+                emit_figure(child)
+            elif name == 'picture':
+                img = child.find('img')
+                if img is not None and img.get('src'):
+                    alt = img.get('alt') or ''
+                    out.append(f'<div><img src="{html.escape(_abs_url(img["src"], url))}" title="{html.escape(alt)}"/></div>')
+            elif 'step' in cls and 'text' in cls:
+                emit_paragraph(child)
+            elif 'print-flag' in cls:
+                text = _text(child)
+                if text:
+                    out.append(f'<p style="color: gray; font-size: small;">{_esc(text)}</p>')
+            else:
+                walk(child)
+
+    walk(main)
+    return '<html><body><article>' + ''.join(out) + '</article></body></html>'
 
 
 class NoArticles(Exception):
@@ -366,7 +534,7 @@ class Economist(BasicNewsRecipe):
     def preprocess_raw_html(self, raw_html, url):
         # open('/t/raw.html', 'wb').write(raw.encode('utf-8'))
         if '/interactive/' in url:
-            return '<html><body><article><h1>Article not available.</h1><em>This article is supposed to be read in a browser.</em></article></body></html>'
+            return load_interactive_article(raw_html, url)
         root_ = parse(raw_html)
         script = root_.xpath('//script[@id="__NEXT_DATA__"]')
         if not script:
